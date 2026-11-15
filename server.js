@@ -1,5 +1,7 @@
 const express = require('express');
-const cors = require('cors');
+const crypto = require('crypto');
+const path = require('path');
+const QRCode = require('qrcode');
 const multer = require('multer');
 const xlsx = require('xlsx');
 const format = require('pg-format');
@@ -12,13 +14,136 @@ const app = express();
 const port = process.env.PORT || 3000;
 
 const server = http.createServer(app);
-const io = new Server(server, { cors: { origin: "*", methods: ["GET", "POST", "DELETE"] } });
+const io = new Server(server); // hanya satu asal (halaman dari server ini); CORS terbuka dihapus
 
-app.use(cors());
+// Header keamanan dasar
+app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'same-origin');
+    next();
+});
 app.use(express.json());
-app.use(express.static('public')); 
+
+// Login dan logout (satu-satunya rute API yang terbuka)
+app.post('/api/login', (req, res) => {
+    const ip = req.ip;
+    if (terkunci(ip)) return res.status(429).json({ error: 'Terlalu banyak percobaan gagal. Coba lagi dalam 15 menit.' });
+    const { password } = req.body || {};
+    if (typeof password !== 'string' || !kataSandiBenar(password)) {
+        catatGagal(ip);
+        return res.status(401).json({ error: 'Kata sandi salah.' });
+    }
+    percobaanGagal.delete(ip);
+    res.setHeader('Set-Cookie', `sesi=${buatTokenSesi()}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_MS / 1000}${COOKIE_SECURE ? '; Secure' : ''}`);
+    res.status(200).json({ pesan: 'Login berhasil' });
+});
+app.post('/api/logout', (req, res) => {
+    res.setHeader('Set-Cookie', `sesi=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${COOKIE_SECURE ? '; Secure' : ''}`);
+    res.status(200).json({ pesan: 'Logout berhasil' });
+});
+
+// Halaman dashboard dan scanner hanya untuk yang sudah login
+const HALAMAN_TERLINDUNGI = new Set(['/', '/index.html', '/scanner.html']);
+app.use((req, res, next) => {
+    if (HALAMAN_TERLINDUNGI.has(req.path) && !sudahLogin(req)) {
+        return res.redirect('/login.html?next=' + encodeURIComponent(req.originalUrl));
+    }
+    next();
+});
+
+// Seluruh rute API lain wajib login
+app.use('/api', (req, res, next) => {
+    if (sudahLogin(req)) return next();
+    res.status(401).json({ error: 'Belum login.' });
+});
+
+// Koneksi Socket.IO juga wajib login
+io.use((socket, next) => {
+    if (tokenValid(bacaCookie(socket.request.headers.cookie).sesi)) return next();
+    next(new Error('unauthorized'));
+});
+
+// TAHAP 4: pustaka frontend dilayani dari server sendiri, jadi tidak membutuhkan internet
+const nm = (...p) => path.join(__dirname, 'node_modules', ...p);
+app.use('/vendor/bootstrap', express.static(nm('bootstrap', 'dist')));
+app.use('/vendor/bootstrap-icons', express.static(nm('bootstrap-icons', 'font')));
+app.use('/vendor/html5-qrcode', express.static(nm('html5-qrcode')));
+app.use(express.static(path.join(__dirname, 'public')));
 
 const upload = multer({ storage: multer.memoryStorage() });
+
+// ===== TAHAP 3: autentikasi satu kata sandi admin (tanpa tabel pengguna) =====
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD;
+if (!ADMIN_PASSWORD) {
+    console.error('❌ ADMIN_PASSWORD belum diatur pada file .env. Server dihentikan.');
+    process.exit(1);
+}
+const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+if (!process.env.SESSION_SECRET) console.warn('⚠️ SESSION_SECRET belum diatur; sesi login hilang setiap server dinyalakan ulang.');
+const SESSION_MS = 8 * 60 * 60 * 1000; // satu hari kerja
+const COOKIE_SECURE = process.env.COOKIE_SECURE === 'true'; // aktifkan hanya jika server diakses lewat HTTPS
+
+function hashTeks(teks) { return crypto.createHash('sha256').update(String(teks)).digest(); }
+function kataSandiBenar(masukan) { return crypto.timingSafeEqual(hashTeks(masukan), hashTeks(ADMIN_PASSWORD)); }
+function tandatangan(exp) { return crypto.createHmac('sha256', SESSION_SECRET).update(String(exp)).digest('hex'); }
+function buatTokenSesi() { const exp = Date.now() + SESSION_MS; return `${exp}.${tandatangan(exp)}`; }
+function tokenValid(token) {
+    if (typeof token !== 'string') return false;
+    const [exp, sig] = token.split('.');
+    if (!exp || !sig || !/^\d+$/.test(exp) || Number(exp) < Date.now()) return false;
+    const a = Buffer.from(sig), b = Buffer.from(tandatangan(exp));
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+function bacaCookie(header) {
+    const hasil = {};
+    String(header || '').split(';').forEach(bagian => {
+        const i = bagian.indexOf('=');
+        if (i <= 0) return;
+        try { hasil[bagian.slice(0, i).trim()] = decodeURIComponent(bagian.slice(i + 1).trim()); } catch (e) { /* abaikan cookie rusak */ }
+    });
+    return hasil;
+}
+function sudahLogin(req) { return tokenValid(bacaCookie(req.headers.cookie).sesi); }
+
+// Pembatas percobaan login: 5 kali gagal dari satu alamat, terkunci 15 menit
+const percobaanGagal = new Map();
+const MAKS_GAGAL = 5, KUNCI_MS = 15 * 60 * 1000;
+function terkunci(ip) {
+    const c = percobaanGagal.get(ip);
+    if (!c || !c.sampai) return false;
+    if (c.sampai <= Date.now()) { percobaanGagal.delete(ip); return false; }
+    return true;
+}
+function catatGagal(ip) {
+    const c = percobaanGagal.get(ip) || { jumlah: 0, sampai: 0 };
+    c.jumlah++;
+    if (c.jumlah >= MAKS_GAGAL) c.sampai = Date.now() + KUNCI_MS;
+    percobaanGagal.set(ip, c);
+}
+// ===== AKHIR PEMBANTU AUTENTIKASI =====
+
+// ===== TAHAP 1: validasi masukan di sisi server =====
+const MAX_QTY = 1000000;
+
+// Mengembalikan bilangan bulat dari angka atau string digit; selain itu NaN.
+function bilanganBulat(nilai) {
+    if (typeof nilai === 'number') return Number.isInteger(nilai) ? nilai : NaN;
+    if (typeof nilai === 'string' && /^-?\d+$/.test(nilai.trim())) return parseInt(nilai.trim(), 10);
+    return NaN;
+}
+
+// ===== TAHAP 2: kode barang dibentuk dari nama barang, bukan dari nomor urut MIU =====
+// Contoh: "Pembersih Dasbor & Interior" -> CHM-PEMBERSIH-DASBOR-DAN-INTERIOR
+function buatSku(nama) {
+    const slug = String(nama || '').toUpperCase().replace(/&/g, ' DAN ').replace(/[^A-Z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 200);
+    return slug ? `CHM-${slug}` : '';
+}
+
+function teksBersih(nilai, maks) {
+    if (nilai === undefined || nilai === null) return '';
+    return String(nilai).trim().slice(0, maks);
+}
 
 async function siapkanDatabase() {
     try {
@@ -40,10 +165,20 @@ async function siapkanDatabase() {
         await db.query(`ALTER TABLE items ADD COLUMN IF NOT EXISTS periode VARCHAR(255);`);
         await db.query(`ALTER TABLE items ADD COLUMN IF NOT EXISTS keterangan TEXT;`);
         
-        // 3. MEMBUAT TABEL HISTORI TRANSAKSI
-        await db.query(`DROP TABLE IF EXISTS transactions CASCADE;`);
+        // 2b. PENCATAT BARIS EXCEL YANG SUDAH DIIMPOR (mencegah unggahan berulang menggandakan stok)
         await db.query(`
-            CREATE TABLE transactions (
+            CREATE TABLE IF NOT EXISTS import_rows (
+                sku_barcode VARCHAR(255) NOT NULL,
+                periode VARCHAR(255) NOT NULL DEFAULT '',
+                jumlah INTEGER,
+                imported_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (sku_barcode, periode)
+            );
+        `);
+
+        // 3. MEMBUAT TABEL HISTORI TRANSAKSI (tidak lagi dihapus saat server dinyalakan ulang)
+        await db.query(`
+            CREATE TABLE IF NOT EXISTS transactions (
                 id SERIAL PRIMARY KEY,
                 sku_barcode VARCHAR(255),
                 item_name VARCHAR(255),
@@ -66,27 +201,53 @@ io.on('connection', (socket) => {});
 // 1. MENGAMBIL DATA BARANG
 app.get('/api/items', async (req, res) => {
     try {
-        const query = `SELECT id, sku_barcode, name, stock_quantity, masa_pakai, periode, keterangan FROM items ORDER BY NULLIF(regexp_replace(sku_barcode, '[^0-9]', '', 'g'), '')::integer ASC NULLS LAST`;
+        const query = `SELECT id, sku_barcode, name, stock_quantity, masa_pakai, periode, keterangan FROM items ORDER BY name ASC`;
         const result = await db.query(query);
         res.status(200).json({ data: result.rows });
     } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
-// 2. MENGAMBIL HISTORI TRANSAKSI
+// 2. MENGAMBIL HISTORI TRANSAKSI (dengan halaman)
 app.get('/api/transactions', async (req, res) => {
     try {
-        const query = `SELECT sku_barcode, item_name, quantity_taken, reference_number, transaction_type, created_at FROM transactions ORDER BY created_at DESC LIMIT 50`;
-        const result = await db.query(query);
-        res.status(200).json({ data: result.rows });
+        const halaman = Math.max(1, parseInt(req.query.halaman, 10) || 1);
+        const perHalaman = Math.min(100, Math.max(1, parseInt(req.query.per_halaman, 10) || 20));
+        const hitung = await db.query('SELECT COUNT(*)::int AS total FROM transactions');
+        const total = hitung.rows[0].total;
+        const query = `SELECT sku_barcode, item_name, quantity_taken, reference_number, transaction_type, created_at FROM transactions ORDER BY created_at DESC, id DESC LIMIT $1 OFFSET $2`;
+        const result = await db.query(query, [perHalaman, (halaman - 1) * perHalaman]);
+        res.status(200).json({
+            data: result.rows, total, halaman, per_halaman: perHalaman,
+            total_halaman: Math.max(1, Math.ceil(total / perHalaman))
+        });
     } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// 2b. GAMBAR QR CODE (dibuat di server; alamat dasar dari BASE_URL di .env, bukan dari peramban)
+app.get('/api/qr', async (req, res) => {
+    const sku = typeof req.query.sku === 'string' ? req.query.sku.trim() : '';
+    if (!sku || sku.length > 255) return res.status(400).json({ error: 'SKU tidak valid.' });
+    const dasar = (process.env.BASE_URL || `${req.protocol}://${req.get('host')}`).replace(/\/+$/, '');
+    try {
+        const png = await QRCode.toBuffer(`${dasar}/scanner.html?sku=${encodeURIComponent(sku)}`, {
+            type: 'png', width: 300, margin: 1, errorCorrectionLevel: 'M'
+        });
+        res.type('png').send(png);
+    } catch (err) { res.status(500).json({ error: 'Gagal membuat QR Code.' }); }
 });
 
 // 3. MENAMBAH MANUAL (Barang Masuk)
 app.post('/api/items', async (req, res) => {
     try {
         const { miu, uraian, jumlah, masa_pakai, periode, ket } = req.body;
-        const sku_barcode = `CHM-${miu}`; 
-        const qty = parseInt(jumlah) || 0;
+        const uraianBersih = teksBersih(uraian, 255);
+        if (!uraianBersih) return res.status(400).json({ error: 'Uraian barang wajib diisi.' });
+        const sku_barcode = buatSku(uraianBersih);
+        if (!sku_barcode) return res.status(400).json({ error: 'Uraian harus memuat huruf atau angka.' });
+        const qty = (jumlah === undefined || jumlah === null || String(jumlah).trim() === '') ? 0 : bilanganBulat(jumlah);
+        if (!Number.isInteger(qty) || qty < 0 || qty > MAX_QTY) {
+            return res.status(400).json({ error: 'Jumlah harus bilangan bulat tidak negatif.' });
+        }
         
         const query = `
             INSERT INTO items (sku_barcode, name, stock_quantity, masa_pakai, periode, keterangan, unit) 
@@ -96,11 +257,11 @@ app.post('/api/items', async (req, res) => {
                 masa_pakai = EXCLUDED.masa_pakai, periode = EXCLUDED.periode, keterangan = EXCLUDED.keterangan, updated_at = CURRENT_TIMESTAMP
             RETURNING *
         `;
-        await db.query(query, [sku_barcode, uraian, qty, masa_pakai || '', periode || '', ket || '']);
+        await db.query(query, [sku_barcode, uraianBersih, qty, teksBersih(masa_pakai, 255), teksBersih(periode, 255), teksBersih(ket, 2000)]);
         
         if (qty > 0) {
             await db.query(`INSERT INTO transactions (sku_barcode, item_name, quantity_taken, reference_number, transaction_type) VALUES ($1, $2, $3, $4, 'MASUK')`, 
-            [sku_barcode, uraian, qty, 'Input Manual']);
+            [sku_barcode, uraianBersih, qty, 'Input Manual']);
         }
         
         io.emit('stok_berubah'); 
@@ -134,7 +295,7 @@ app.post('/api/items/upload', upload.single('file'), async (req, res) => {
         const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
         const rows = xlsx.utils.sheet_to_json(firstSheet, { header: 1 });
         let cols = { miu: -1, uraian: -1, jumlah: -1, masa: -1, periode: -1, ket: -1 };
-        const aggregatedData = {};
+        const barisExcel = {}; // kunci: SKU|periode
 
         for (let i = 0; i < rows.length; i++) {
             const row = rows[i];
@@ -148,31 +309,65 @@ app.post('/api/items/upload', upload.single('file'), async (req, res) => {
             }
             if (cols.miu !== -1 && row[cols.miu] !== undefined && row[cols.uraian] !== undefined) {
                 if (String(row[cols.miu]).trim().toUpperCase() === 'MIU' || String(row[cols.miu]).trim().toUpperCase() === 'HPI') continue; 
-                const sku = `CHM-${String(row[cols.miu]).trim()}`;
+                const namaVal = String(row[cols.uraian]).trim();
+                const sku = buatSku(namaVal);
+                if (!sku) continue;
                 const stok = parseInt(row[cols.jumlah]) || 0;
+                if (stok < 0 || stok > MAX_QTY) return res.status(400).json({ error: `Jumlah tidak valid pada baris ${i + 1} berkas.` });
                 const masaVal = cols.masa !== -1 && row[cols.masa] !== undefined ? String(row[cols.masa]).trim() : '';
                 const periodeVal = cols.periode !== -1 && row[cols.periode] !== undefined ? String(row[cols.periode]).trim() : '';
                 const ketVal = cols.ket !== -1 && row[cols.ket] !== undefined ? String(row[cols.ket]).trim() : '';
-                
-                if (aggregatedData[sku]) {
-                    aggregatedData[sku].stok += stok;
-                    if (masaVal !== '') aggregatedData[sku].masa = masaVal;
-                    if (periodeVal !== '') aggregatedData[sku].periode = periodeVal;
-                    if (ketVal !== '') aggregatedData[sku].ket = ketVal;
+
+                const kunci = `${sku}|${periodeVal}`;
+                if (barisExcel[kunci]) {
+                    barisExcel[kunci].stok += stok;
+                    if (masaVal !== '') barisExcel[kunci].masa = masaVal;
+                    if (ketVal !== '') barisExcel[kunci].ket = ketVal;
                 } else {
-                    aggregatedData[sku] = { name: String(row[cols.uraian]).trim(), stok: stok, masa: masaVal, periode: periodeVal, ket: ketVal };
+                    barisExcel[kunci] = { sku, name: namaVal, stok, masa: masaVal, periode: periodeVal, ket: ketVal };
                 }
             }
         }
         
-        const valuesToInsert = Object.keys(aggregatedData).map(sku => [sku, aggregatedData[sku].name, aggregatedData[sku].stok, aggregatedData[sku].masa, aggregatedData[sku].periode, aggregatedData[sku].ket, 'Pcs']);
-        if (valuesToInsert.length === 0) return res.status(400).json({ error: 'Data tidak terbaca.' });
+        const daftarBaris = Object.values(barisExcel);
+        if (daftarBaris.length === 0) return res.status(400).json({ error: 'Data tidak terbaca.' });
         
         await client.query('BEGIN');
-        const sqlQuery = format(`INSERT INTO items (sku_barcode, name, stock_quantity, masa_pakai, periode, keterangan, unit) VALUES %L ON CONFLICT (sku_barcode) DO UPDATE SET name = EXCLUDED.name, stock_quantity = items.stock_quantity + EXCLUDED.stock_quantity, masa_pakai = EXCLUDED.masa_pakai, periode = EXCLUDED.periode, keterangan = EXCLUDED.keterangan, updated_at = CURRENT_TIMESTAMP`, valuesToInsert);
+
+        // Hanya baris (SKU + periode) yang belum pernah diimpor yang ditambahkan ke stok
+        const catatImpor = format(`INSERT INTO import_rows (sku_barcode, periode, jumlah) VALUES %L ON CONFLICT (sku_barcode, periode) DO NOTHING RETURNING sku_barcode, periode`,
+            daftarBaris.map(b => [b.sku, b.periode, b.stok]));
+        const hasilImpor = await client.query(catatImpor);
+        const kunciBaru = new Set(hasilImpor.rows.map(r => `${r.sku_barcode}|${r.periode}`));
+        const barisBaru = daftarBaris.filter(b => kunciBaru.has(`${b.sku}|${b.periode}`));
+        const dilewati = daftarBaris.length - barisBaru.length;
+
+        if (barisBaru.length === 0) {
+            await client.query('ROLLBACK');
+            return res.status(200).json({ pesan: 'Tidak ada baris baru. Seluruh baris pada berkas sudah pernah diunggah.', baru: 0, dilewati });
+        }
+
+        const tambah = {};
+        barisBaru.forEach(b => {
+            if (!tambah[b.sku]) tambah[b.sku] = { name: b.name, stok: 0, masa: '', periode: '', ket: '' };
+            tambah[b.sku].stok += b.stok;
+            if (b.masa !== '') tambah[b.sku].masa = b.masa;
+            if (b.periode !== '') tambah[b.sku].periode = b.periode;
+            if (b.ket !== '') tambah[b.sku].ket = b.ket;
+        });
+        const skuList = Object.keys(tambah);
+
+        const sqlQuery = format(`INSERT INTO items (sku_barcode, name, stock_quantity, masa_pakai, periode, keterangan, unit) VALUES %L
+            ON CONFLICT (sku_barcode) DO UPDATE SET
+                stock_quantity = items.stock_quantity + EXCLUDED.stock_quantity,
+                masa_pakai = COALESCE(NULLIF(EXCLUDED.masa_pakai, ''), items.masa_pakai),
+                periode = COALESCE(NULLIF(EXCLUDED.periode, ''), items.periode),
+                keterangan = COALESCE(NULLIF(EXCLUDED.keterangan, ''), items.keterangan),
+                updated_at = CURRENT_TIMESTAMP`,
+            skuList.map(k => [k, tambah[k].name, tambah[k].stok, tambah[k].masa, tambah[k].periode, tambah[k].ket, 'Pcs']));
         await client.query(sqlQuery);
         
-        const historyValues = Object.keys(aggregatedData).filter(sku => aggregatedData[sku].stok > 0).map(sku => [sku, aggregatedData[sku].name, aggregatedData[sku].stok, 'Upload Excel', 'MASUK']);
+        const historyValues = skuList.filter(k => tambah[k].stok > 0).map(k => [k, tambah[k].name, tambah[k].stok, 'Upload Excel', 'MASUK']);
         if (historyValues.length > 0) {
             const historyQuery = format(`INSERT INTO transactions (sku_barcode, item_name, quantity_taken, reference_number, transaction_type) VALUES %L`, historyValues);
             await client.query(historyQuery);
@@ -180,7 +375,7 @@ app.post('/api/items/upload', upload.single('file'), async (req, res) => {
 
         await client.query('COMMIT');
         io.emit('stok_berubah');
-        res.status(200).json({ pesan: 'Upload sukses!' });
+        res.status(200).json({ pesan: `Upload sukses! ${barisBaru.length} baris baru ditambahkan, ${dilewati} baris dilewati karena sudah pernah diunggah.`, baru: barisBaru.length, dilewati });
     } catch (error) {
         await client.query('ROLLBACK');
         res.status(500).json({ error: `Gagal Server: ${error.message}` });
@@ -189,12 +384,22 @@ app.post('/api/items/upload', upload.single('file'), async (req, res) => {
 
 // 6. TRANSAKSI OUTBOUND (Barang Keluar via Scanner)
 app.post('/api/transactions/outbound', async (req, res) => {
+    const { sku_barcode, quantity_taken: jumlahMentah, reference_number: referensiMentah } = req.body || {};
+    if (typeof sku_barcode !== 'string' || sku_barcode.trim() === '') {
+        return res.status(400).json({ error: 'SKU barang wajib diisi.' });
+    }
+    const quantity_taken = bilanganBulat(jumlahMentah);
+    if (!Number.isInteger(quantity_taken) || quantity_taken < 1 || quantity_taken > MAX_QTY) {
+        return res.status(400).json({ error: 'Jumlah harus bilangan bulat positif.' });
+    }
+    const reference_number = teksBersih(referensiMentah, 255);
+
     const client = await db.connect();
     try {
-        const { sku_barcode, quantity_taken, reference_number } = req.body;
         await client.query('BEGIN');
         
-        const itemResult = await client.query('SELECT id, name, stock_quantity FROM items WHERE sku_barcode = $1', [sku_barcode]);
+        // FOR UPDATE mengunci baris barang sampai transaksi selesai, sehingga dua pengeluaran bersamaan diproses berurutan
+        const itemResult = await client.query('SELECT id, name, stock_quantity FROM items WHERE sku_barcode = $1 FOR UPDATE', [sku_barcode.trim()]);
         if (itemResult.rowCount === 0) throw new Error('Barang tidak ditemukan!');
         
         const item = itemResult.rows[0];
@@ -203,7 +408,7 @@ app.post('/api/transactions/outbound', async (req, res) => {
         await client.query('UPDATE items SET stock_quantity = stock_quantity - $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2', [quantity_taken, item.id]);
         
         await client.query(`INSERT INTO transactions (sku_barcode, item_name, quantity_taken, reference_number, transaction_type) VALUES ($1, $2, $3, $4, 'KELUAR')`, 
-        [sku_barcode, item.name, quantity_taken, reference_number || '-']);
+        [sku_barcode.trim(), item.name, quantity_taken, reference_number || '-']);
 
         await client.query('COMMIT');
         io.emit('stok_berubah');

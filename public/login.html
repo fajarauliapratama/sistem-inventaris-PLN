@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Masuk - Sistem Inventaris PLN</title>
+    <link href="/vendor/bootstrap/css/bootstrap.min.css" rel="stylesheet">
+    <link rel="stylesheet" href="style.css">
+</head>
+<body class="bg-light">
+    <div class="container d-flex align-items-center justify-content-center" style="min-height: 100vh;">
+        <div class="card shadow-sm" style="width: 100%; max-width: 380px;">
+            <div class="card-body p-4">
+                <div class="text-center mb-4">
+                    <img src="Logo_PLN.png" alt="Logo PLN" style="height: 56px;" class="mb-3">
+                    <h5 class="fw-bold mb-0">Sistem Inventaris PLN</h5>
+                    <small class="text-muted">Masukkan kata sandi untuk melanjutkan</small>
+                </div>
+                <form id="loginForm">
+                    <label for="password" class="form-label">Kata sandi</label>
+                    <input type="password" id="password" class="form-control mb-3" autocomplete="current-password" required autofocus>
+                    <div id="pesanGalat" class="text-danger small mb-3 d-none"></div>
+                    <button type="submit" class="btn btn-pln w-100">Masuk</button>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // Tujuan setelah login hanya boleh alamat di server ini (bukan situs lain)
+        function tujuanAman() {
+            const next = new URLSearchParams(window.location.search).get('next') || '/';
+            return (next.startsWith('/') && !next.startsWith('//') && !next.startsWith('/\\')) ? next : '/';
+        }
+
+        document.getElementById('loginForm').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const pesan = document.getElementById('pesanGalat');
+            const tombol = document.querySelector('#loginForm button[type="submit"]');
+            pesan.classList.add('d-none');
+            tombol.disabled = true;
+            try {
+                const response = await fetch('/api/login', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ password: document.getElementById('password').value })
+                });
+                if (response.ok) { window.location.href = tujuanAman(); return; }
+                const hasil = await response.json();
+                pesan.textContent = hasil.error || 'Gagal masuk.';
+                pesan.classList.remove('d-none');
+            } catch (err) {
+                pesan.textContent = 'Tidak dapat terhubung ke server.';
+                pesan.classList.remove('d-none');
+            } finally { tombol.disabled = false; }
+        });
+    </script>
+</body>
+</html>

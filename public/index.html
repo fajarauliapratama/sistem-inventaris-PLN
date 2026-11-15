@@ -4,9 +4,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Sistem Inventaris PLN</title>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.5/font/bootstrap-icons.css">
+    <link href="/vendor/bootstrap/css/bootstrap.min.css" rel="stylesheet">
+    <link rel="stylesheet" href="/vendor/bootstrap-icons/bootstrap-icons.css">
     <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -29,6 +28,7 @@
                 </ul>
                 <div class="d-flex align-items-center gap-3 mt-3 mt-lg-0">
                     <span class="text-success small d-none d-md-block fw-bold"><i class="bi bi-broadcast me-1"></i> Real-time Active</span>
+                    <button type="button" id="btnLogout" class="btn btn-sm btn-outline-secondary" title="Keluar dari sistem"><i class="bi bi-box-arrow-right me-1"></i>Keluar</button>
                 </div>
             </div>
         </div>
@@ -55,8 +55,8 @@
                     <div class="card-body">
                         <form id="manualForm" class="row g-3">
                             <div class="col-md-2">
-                                <label for="miu" class="form-label">MIU</label>
-                                <input type="text" id="miu" class="form-control" placeholder="Contoh: 1" required>
+                                <label for="miu" class="form-label">MIU (opsional)</label>
+                                <input type="text" id="miu" class="form-control" placeholder="Tidak dipakai untuk kode barang">
                             </div>
                             <div class="col-md-7">
                                 <label for="uraian" class="form-label">URAIAN</label>
@@ -97,7 +97,7 @@
                             <table class="table table-custom table-hover align-middle mb-0">
                                 <thead>
                                     <tr>
-                                        <th class="ps-4 col-miu">MIU</th>
+                                        <th class="ps-4 col-miu">KODE</th>
                                         <th class="col-uraian">URAIAN</th>
                                         <th class="text-center col-jumlah">JUMLAH</th>
                                         <th class="col-masa">MASA PAKAI</th>
@@ -129,7 +129,7 @@
                                 <thead>
                                     <tr>
                                         <th class="ps-4">WAKTU TRANSAKSI</th>
-                                        <th>MIU</th>
+                                        <th>KODE</th>
                                         <th>URAIAN BARANG</th>
                                         <th class="text-center">JENIS</th>
                                         <th class="text-center">JUMLAH</th>
@@ -141,6 +141,13 @@
                                 </tbody>
                             </table>
                         </div>
+                        <div class="d-flex justify-content-between align-items-center px-4 py-3 border-top">
+                            <small id="infoRiwayat" class="text-muted"></small>
+                            <div class="btn-group btn-group-sm">
+                                <button type="button" id="btnRiwayatSebelumnya" class="btn btn-outline-secondary" disabled>Sebelumnya</button>
+                                <button type="button" id="btnRiwayatBerikutnya" class="btn btn-outline-secondary" disabled>Berikutnya</button>
+                            </div>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -148,8 +155,8 @@
 
     </div>
 
-    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
-    <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
+    <script src="/vendor/bootstrap/js/bootstrap.bundle.min.js"></script>
+    <script src="/socket.io/socket.io.js"></script>
     <script src="app.js"></script>
 </body>
 </html>
