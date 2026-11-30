@@ -25,7 +25,7 @@ app.use((req, res, next) => {
 });
 app.use(express.json());
 
-// Login dan logout (satu-satunya rute API yang terbuka)
+// Login dan logout admin
 app.post('/api/login', (req, res) => {
     const ip = req.ip;
     if (terkunci(ip)) return res.status(429).json({ error: 'Terlalu banyak percobaan gagal. Coba lagi dalam 15 menit.' });
@@ -43,8 +43,8 @@ app.post('/api/logout', (req, res) => {
     res.status(200).json({ pesan: 'Logout berhasil' });
 });
 
-// Halaman dashboard dan scanner hanya untuk yang sudah login
-const HALAMAN_TERLINDUNGI = new Set(['/', '/index.html', '/scanner.html']);
+// Dashboard admin (beserta skripnya) hanya untuk admin yang sudah login. scanner.html terbuka untuk petugas.
+const HALAMAN_TERLINDUNGI = new Set(['/', '/index.html', '/app.js']);
 app.use((req, res, next) => {
     if (HALAMAN_TERLINDUNGI.has(req.path) && !sudahLogin(req)) {
         return res.redirect('/login.html?next=' + encodeURIComponent(req.originalUrl));
@@ -52,13 +52,15 @@ app.use((req, res, next) => {
     next();
 });
 
-// Seluruh rute API lain wajib login
+// Satu-satunya rute API tanpa login: petugas mencatat barang keluar (dibatasi lajunya).
+// Seluruh rute API lain hanya untuk admin yang sudah login.
 app.use('/api', (req, res, next) => {
+    if (req.method === 'POST' && req.path === '/transactions/outbound') return batasiOutbound(req, res, next);
     if (sudahLogin(req)) return next();
     res.status(401).json({ error: 'Belum login.' });
 });
 
-// Koneksi Socket.IO juga wajib login
+// Koneksi Socket.IO (dipakai dashboard) juga hanya untuk admin
 io.use((socket, next) => {
     if (tokenValid(bacaCookie(socket.request.headers.cookie).sesi)) return next();
     next(new Error('unauthorized'));
@@ -121,6 +123,21 @@ function catatGagal(ip) {
     if (c.jumlah >= MAKS_GAGAL) c.sampai = Date.now() + KUNCI_MS;
     percobaanGagal.set(ip, c);
 }
+// Pembatas laju untuk rute barang keluar yang terbuka bagi petugas (tanpa login): 30 permintaan per menit per alamat
+const permintaanOutbound = new Map();
+const MAKS_OUTBOUND = 30, JENDELA_MS = 60 * 1000;
+function batasiOutbound(req, res, next) {
+    const ip = req.ip, sekarang = Date.now();
+    let c = permintaanOutbound.get(ip);
+    if (!c || c.mulai + JENDELA_MS < sekarang) { c = { mulai: sekarang, jumlah: 0 }; permintaanOutbound.set(ip, c); }
+    c.jumlah++;
+    if (c.jumlah > MAKS_OUTBOUND) return res.status(429).json({ error: 'Terlalu banyak permintaan. Coba lagi sebentar lagi.' });
+    next();
+}
+setInterval(() => {
+    const batas = Date.now() - JENDELA_MS;
+    for (const [ip, c] of permintaanOutbound) if (c.mulai < batas) permintaanOutbound.delete(ip);
+}, JENDELA_MS).unref();
 // ===== AKHIR PEMBANTU AUTENTIKASI =====
 
 // ===== TAHAP 1: validasi masukan di sisi server =====

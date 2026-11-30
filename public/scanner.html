@@ -35,9 +35,7 @@
 <body>
 
     <div class="mobile-header">
-        <a href="index.html" class="text-white text-decoration-none p-2" aria-label="Kembali ke Dashboard" title="Kembali">
-            <i class="bi bi-arrow-left fs-4"></i>
-        </a>
+        <div class="spacer-40"></div>
         
         <div class="text-center flex-grow-1 fw-bold">
             <i class="bi bi-upc-scan me-2 text-warning fs-5"></i>Scan Barang Keluar
@@ -58,7 +56,7 @@
                 
                 <form id="outboundForm">
                     <div class="mb-3">
-                        <label for="refNumber" class="form-label small fw-bold">Nomor Referensi (Surat Tugas)</label>
+                        <label for="refNumber" class="form-label small fw-bold">Nomor Kendaraan (NOPOL)</label>
                         <input type="text" id="refNumber" class="form-control" placeholder="Contoh: ST-2026-07" required title="Masukkan Nomor Referensi Surat Tugas">
                     </div>
                     <div class="mb-3">
@@ -151,8 +149,8 @@
         function resetScanner() {
             const urlParams = new URLSearchParams(window.location.search);
             if (urlParams.has('sku')) {
-                // Jika dibuka via tautan kamera bawaan, kembali ke dashboard
-                window.location.href = 'index.html';
+                // Jika dibuka via tautan kamera bawaan, kembali ke mode pemindai
+                window.location.href = 'scanner.html';
             } else {
                 document.getElementById('outboundForm').reset();
                 startScanner();
@@ -179,10 +177,6 @@
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(payload)
                 });
-                if (response.status === 401) {
-                    window.location.href = '/login.html?next=' + encodeURIComponent(window.location.pathname + window.location.search);
-                    return;
-                }
                 const result = await response.json();
 
                 if (response.ok) {
@@ -190,7 +184,7 @@
                     
                     const urlParams = new URLSearchParams(window.location.search);
                     if (urlParams.has('sku')) {
-                        window.location.href = 'index.html';
+                        window.location.href = 'scanner.html';
                     } else {
                         resetScanner();
                     }
