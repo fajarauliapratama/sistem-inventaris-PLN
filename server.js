@@ -11,6 +11,8 @@ const { Server } = require('socket.io');
 const db = require('./db'); 
 
 const app = express();
+// Di belakang proxy hosting (mis. Render), alamat pengguna ada pada header X-Forwarded-For. Aktifkan dengan TRUST_PROXY=true.
+app.set('trust proxy', process.env.TRUST_PROXY === 'true' ? 1 : false);
 const port = process.env.PORT || 3000;
 
 const server = http.createServer(app);
