@@ -159,6 +159,22 @@ function buatSku(nama) {
     return slug ? `CHM-${slug}` : '';
 }
 
+// ===== TAHAP 7: nama barang yang dianggap sama (sinonim) disatukan ke satu nama baku =====
+// Kunci: nama dalam huruf besar tanpa tanda baca. Tambahkan pasangan baru di sini bila ada nama lain yang sama barangnya.
+const ALIAS_NAMA = {
+    'SHAMPO MOBIL': 'Sabun Pembersih Mobil',
+    'SAMPO MOBIL': 'Sabun Pembersih Mobil',
+    'SHAMPOO MOBIL': 'Sabun Pembersih Mobil',
+    'SHAMPO': 'Sabun Pembersih Mobil',
+    'SAMPO': 'Sabun Pembersih Mobil',
+    'SHAMPOO': 'Sabun Pembersih Mobil',
+};
+function namaBaku(nama) {
+    const bersih = String(nama || '').trim().replace(/\s+/g, ' ');
+    const kunci = bersih.toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim();
+    return ALIAS_NAMA[kunci] || bersih;
+}
+
 function teksBersih(nilai, maks) {
     if (nilai === undefined || nilai === null) return '';
     return String(nilai).trim().slice(0, maks);
@@ -183,6 +199,7 @@ async function siapkanDatabase() {
         await db.query(`ALTER TABLE items ADD COLUMN IF NOT EXISTS masa_pakai VARCHAR(255);`);
         await db.query(`ALTER TABLE items ADD COLUMN IF NOT EXISTS periode VARCHAR(255);`);
         await db.query(`ALTER TABLE items ADD COLUMN IF NOT EXISTS keterangan TEXT;`);
+        await db.query(`ALTER TABLE items ADD COLUMN IF NOT EXISTS vendor VARCHAR(255);`);
         
         // 2b. PENCATAT BARIS EXCEL YANG SUDAH DIIMPOR (mencegah unggahan berulang menggandakan stok)
         await db.query(`
@@ -220,7 +237,7 @@ io.on('connection', (socket) => {});
 // 1. MENGAMBIL DATA BARANG
 app.get('/api/items', async (req, res) => {
     try {
-        const query = `SELECT id, sku_barcode, name, stock_quantity, masa_pakai, periode, keterangan FROM items ORDER BY name ASC`;
+        const query = `SELECT id, sku_barcode, name, stock_quantity, masa_pakai, periode, keterangan, vendor FROM items ORDER BY name ASC`;
         const result = await db.query(query);
         res.status(200).json({ data: result.rows });
     } catch (err) { res.status(500).json({ error: err.message }); }
@@ -258,8 +275,8 @@ app.get('/api/qr', async (req, res) => {
 // 3. MENAMBAH MANUAL (Barang Masuk)
 app.post('/api/items', async (req, res) => {
     try {
-        const { miu, uraian, jumlah, masa_pakai, periode, ket } = req.body;
-        const uraianBersih = teksBersih(uraian, 255);
+        const { uraian, jumlah, masa_pakai, periode, ket, vendor } = req.body;
+        const uraianBersih = namaBaku(teksBersih(uraian, 255));
         if (!uraianBersih) return res.status(400).json({ error: 'Uraian barang wajib diisi.' });
         const sku_barcode = buatSku(uraianBersih);
         if (!sku_barcode) return res.status(400).json({ error: 'Uraian harus memuat huruf atau angka.' });
@@ -268,15 +285,20 @@ app.post('/api/items', async (req, res) => {
             return res.status(400).json({ error: 'Jumlah harus bilangan bulat tidak negatif.' });
         }
         
+        // Nama sama (kode sama): stok ditambah; masa pakai, periode, keterangan, dan vendor diperbarui bila diisi
         const query = `
-            INSERT INTO items (sku_barcode, name, stock_quantity, masa_pakai, periode, keterangan, unit) 
-            VALUES ($1, $2, $3, $4, $5, $6, 'Pcs') 
+            INSERT INTO items (sku_barcode, name, stock_quantity, masa_pakai, periode, keterangan, vendor, unit) 
+            VALUES ($1, $2, $3, $4, $5, $6, $7, 'Pcs') 
             ON CONFLICT (sku_barcode) DO UPDATE SET 
-                name = EXCLUDED.name, stock_quantity = items.stock_quantity + EXCLUDED.stock_quantity,
-                masa_pakai = EXCLUDED.masa_pakai, periode = EXCLUDED.periode, keterangan = EXCLUDED.keterangan, updated_at = CURRENT_TIMESTAMP
+                stock_quantity = items.stock_quantity + EXCLUDED.stock_quantity,
+                masa_pakai = COALESCE(NULLIF(EXCLUDED.masa_pakai, ''), items.masa_pakai),
+                periode = COALESCE(NULLIF(EXCLUDED.periode, ''), items.periode),
+                keterangan = COALESCE(NULLIF(EXCLUDED.keterangan, ''), items.keterangan),
+                vendor = COALESCE(NULLIF(EXCLUDED.vendor, ''), items.vendor),
+                updated_at = CURRENT_TIMESTAMP
             RETURNING *
         `;
-        await db.query(query, [sku_barcode, uraianBersih, qty, teksBersih(masa_pakai, 255), teksBersih(periode, 255), teksBersih(ket, 2000)]);
+        await db.query(query, [sku_barcode, uraianBersih, qty, teksBersih(masa_pakai, 255), teksBersih(periode, 255), teksBersih(ket, 2000), teksBersih(vendor, 255)]);
         
         if (qty > 0) {
             await db.query(`INSERT INTO transactions (sku_barcode, item_name, quantity_taken, reference_number, transaction_type) VALUES ($1, $2, $3, $4, 'MASUK')`, 
@@ -313,7 +335,7 @@ app.post('/api/items/upload', upload.single('file'), async (req, res) => {
         const workbook = xlsx.read(req.file.buffer, { type: 'buffer' });
         const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
         const rows = xlsx.utils.sheet_to_json(firstSheet, { header: 1 });
-        let cols = { miu: -1, uraian: -1, jumlah: -1, masa: -1, periode: -1, ket: -1 };
+        let cols = { miu: -1, uraian: -1, jumlah: -1, masa: -1, periode: -1, ket: -1, vendor: -1 };
         const barisExcel = {}; // kunci: SKU|periode
 
         for (let i = 0; i < rows.length; i++) {
@@ -324,11 +346,12 @@ app.post('/api/items/upload', upload.single('file'), async (req, res) => {
                     if (val === 'MIU') cols.miu = j; if (val === 'URAIAN') cols.uraian = j;
                     if (val === 'JUMLAH') cols.jumlah = j; if (val === 'MASA PAKAI') cols.masa = j;
                     if (val === 'PERIODE') cols.periode = j; if (val === 'KET') cols.ket = j;
+                    if (val === 'VENDOR' || val === 'NAMA VENDOR') cols.vendor = j;
                 } continue; 
             }
             if (cols.miu !== -1 && row[cols.miu] !== undefined && row[cols.uraian] !== undefined) {
                 if (String(row[cols.miu]).trim().toUpperCase() === 'MIU' || String(row[cols.miu]).trim().toUpperCase() === 'HPI') continue; 
-                const namaVal = String(row[cols.uraian]).trim();
+                const namaVal = namaBaku(String(row[cols.uraian]));
                 const sku = buatSku(namaVal);
                 if (!sku) continue;
                 const stok = parseInt(row[cols.jumlah]) || 0;
@@ -336,14 +359,16 @@ app.post('/api/items/upload', upload.single('file'), async (req, res) => {
                 const masaVal = cols.masa !== -1 && row[cols.masa] !== undefined ? String(row[cols.masa]).trim() : '';
                 const periodeVal = cols.periode !== -1 && row[cols.periode] !== undefined ? String(row[cols.periode]).trim() : '';
                 const ketVal = cols.ket !== -1 && row[cols.ket] !== undefined ? String(row[cols.ket]).trim() : '';
+                const vendorVal = cols.vendor !== -1 && row[cols.vendor] !== undefined ? String(row[cols.vendor]).trim().slice(0, 255) : '';
 
                 const kunci = `${sku}|${periodeVal}`;
                 if (barisExcel[kunci]) {
                     barisExcel[kunci].stok += stok;
                     if (masaVal !== '') barisExcel[kunci].masa = masaVal;
                     if (ketVal !== '') barisExcel[kunci].ket = ketVal;
+                    if (vendorVal !== '') barisExcel[kunci].vendor = vendorVal;
                 } else {
-                    barisExcel[kunci] = { sku, name: namaVal, stok, masa: masaVal, periode: periodeVal, ket: ketVal };
+                    barisExcel[kunci] = { sku, name: namaVal, stok, masa: masaVal, periode: periodeVal, ket: ketVal, vendor: vendorVal };
                 }
             }
         }
@@ -368,22 +393,24 @@ app.post('/api/items/upload', upload.single('file'), async (req, res) => {
 
         const tambah = {};
         barisBaru.forEach(b => {
-            if (!tambah[b.sku]) tambah[b.sku] = { name: b.name, stok: 0, masa: '', periode: '', ket: '' };
+            if (!tambah[b.sku]) tambah[b.sku] = { name: b.name, stok: 0, masa: '', periode: '', ket: '', vendor: '' };
             tambah[b.sku].stok += b.stok;
             if (b.masa !== '') tambah[b.sku].masa = b.masa;
             if (b.periode !== '') tambah[b.sku].periode = b.periode;
             if (b.ket !== '') tambah[b.sku].ket = b.ket;
+            if (b.vendor !== '') tambah[b.sku].vendor = b.vendor;
         });
         const skuList = Object.keys(tambah);
 
-        const sqlQuery = format(`INSERT INTO items (sku_barcode, name, stock_quantity, masa_pakai, periode, keterangan, unit) VALUES %L
+        const sqlQuery = format(`INSERT INTO items (sku_barcode, name, stock_quantity, masa_pakai, periode, keterangan, vendor, unit) VALUES %L
             ON CONFLICT (sku_barcode) DO UPDATE SET
                 stock_quantity = items.stock_quantity + EXCLUDED.stock_quantity,
+                vendor = COALESCE(NULLIF(EXCLUDED.vendor, ''), items.vendor),
                 masa_pakai = COALESCE(NULLIF(EXCLUDED.masa_pakai, ''), items.masa_pakai),
                 periode = COALESCE(NULLIF(EXCLUDED.periode, ''), items.periode),
                 keterangan = COALESCE(NULLIF(EXCLUDED.keterangan, ''), items.keterangan),
                 updated_at = CURRENT_TIMESTAMP`,
-            skuList.map(k => [k, tambah[k].name, tambah[k].stok, tambah[k].masa, tambah[k].periode, tambah[k].ket, 'Pcs']));
+            skuList.map(k => [k, tambah[k].name, tambah[k].stok, tambah[k].masa, tambah[k].periode, tambah[k].ket, tambah[k].vendor, 'Pcs']));
         await client.query(sqlQuery);
         
         const historyValues = skuList.filter(k => tambah[k].stok > 0).map(k => [k, tambah[k].name, tambah[k].stok, 'Upload Excel', 'MASUK']);

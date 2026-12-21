@@ -33,7 +33,7 @@ async function loadItems() {
         result.data.forEach(item => {
             const tr = document.createElement('tr');
             tr.innerHTML = `
-                <td class="ps-4"><span class="badge-sku">${escapeHtml(item.sku_barcode)}</span></td>
+                <td class="ps-4 fw-semibold">${escapeHtml(item.vendor || '-')}</td>
                 <td class="fw-bold text-dark">${escapeHtml(item.name)}</td>
                 <td class="text-center"><span class="stock-highlight">${escapeHtml(item.stock_quantity)}</span></td>
                 <td>${escapeHtml(item.masa_pakai || '-')}</td>
@@ -148,7 +148,7 @@ document.getElementById('manualForm').addEventListener('submit', async (event) =
     event.preventDefault(); 
     
     const payload = {
-        miu: document.getElementById('miu').value,
+        vendor: document.getElementById('vendor').value,
         uraian: document.getElementById('uraian').value,
         jumlah: parseInt(document.getElementById('jumlah').value),
         masa_pakai: document.getElementById('masa_pakai').value,
