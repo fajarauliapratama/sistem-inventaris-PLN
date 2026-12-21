@@ -162,6 +162,7 @@ function buatSku(nama) {
 // ===== TAHAP 7: nama barang yang dianggap sama (sinonim) disatukan ke satu nama baku =====
 // Kunci: nama dalam huruf besar tanpa tanda baca. Tambahkan pasangan baru di sini bila ada nama lain yang sama barangnya.
 const ALIAS_NAMA = {
+    'SABUN PEMBERSIH MOBIL': 'Sabun Pembersih Mobil',
     'SHAMPO MOBIL': 'Sabun Pembersih Mobil',
     'SAMPO MOBIL': 'Sabun Pembersih Mobil',
     'SHAMPOO MOBIL': 'Sabun Pembersih Mobil',
@@ -173,6 +174,147 @@ function namaBaku(nama) {
     const bersih = String(nama || '').trim().replace(/\s+/g, ' ');
     const kunci = bersih.toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim();
     return ALIAS_NAMA[kunci] || bersih;
+}
+
+const HEADER_BUKAN_VENDOR = new Set(['NO', 'NOMOR', '#', 'KODE', 'SKU', 'BARCODE', 'VENDOR', 'NAMA VENDOR']);
+
+// Mendeteksi baris header tabel Excel (baik header awal maupun header blok vendor berikutnya seperti MIU / HPI)
+function deteksiHeader(row) {
+    if (!Array.isArray(row)) return null;
+    const atas = [];
+    for (let j = 0; j < row.length; j++) {
+        atas[j] = String(row[j] || '').trim().toUpperCase();
+    }
+    const idxUraian = atas.indexOf('URAIAN');
+    if (idxUraian === -1) return null;
+    const idxJumlah = atas.indexOf('JUMLAH');
+    const idxMasa = atas.indexOf('MASA PAKAI');
+    const idxPeriode = atas.indexOf('PERIODE');
+    const idxKet = atas.indexOf('KET');
+    let idxVendor = -1;
+    for (let j = 0; j < atas.length; j++) {
+        if (atas[j] === 'VENDOR' || atas[j] === 'NAMA VENDOR') { idxVendor = j; break; }
+    }
+    if (idxJumlah === -1 && idxMasa === -1 && idxPeriode === -1) return null;
+
+    // Pada format monitoring Excel, nama vendor (mis. MIU, HPI) tertulis pada header kolom pertama sebelum URAIAN
+    let idxMiu = -1;
+    let vendorHeader = '';
+    for (let j = idxUraian - 1; j >= 0; j--) {
+        if (atas[j] !== '') {
+            idxMiu = j;
+            if (!HEADER_BUKAN_VENDOR.has(atas[j])) {
+                vendorHeader = String(row[j]).trim().slice(0, 255);
+            }
+            break;
+        }
+    }
+    return {
+        cols: { miu: idxMiu, uraian: idxUraian, jumlah: idxJumlah, masa: idxMasa, periode: idxPeriode, ket: idxKet, vendor: idxVendor },
+        vendorHeader
+    };
+}
+
+// Menyatukan barang lama di basis data yang namanya termasuk sinonim di ALIAS_NAMA (mis. Shampo Mobil -> Sabun Pembersih Mobil)
+async function gabungkanAliasDatabase() {
+    const client = await db.connect();
+    try {
+        await client.query('BEGIN');
+        const semua = await client.query(`
+            SELECT id, sku_barcode, name, stock_quantity, masa_pakai, periode, keterangan, vendor, updated_at
+            FROM items
+            ORDER BY updated_at ASC, id ASC
+        `);
+
+        const perluGabung = semua.rows.filter(r => {
+            const baku = namaBaku(r.name);
+            const skuBaku = buatSku(baku);
+            return skuBaku && (r.sku_barcode !== skuBaku || r.name !== baku);
+        });
+
+        for (const lama of perluGabung) {
+            const namaTujuan = namaBaku(lama.name);
+            const skuTujuan = buatSku(namaTujuan);
+
+            if (lama.sku_barcode === skuTujuan) {
+                await client.query(`UPDATE items SET name = $1 WHERE id = $2`, [namaTujuan, lama.id]);
+                continue;
+            }
+
+            const targetRes = await client.query(
+                `SELECT id, sku_barcode, name, stock_quantity, masa_pakai, periode, keterangan, vendor, updated_at
+                 FROM items WHERE sku_barcode = $1 FOR UPDATE`,
+                [skuTujuan]
+            );
+            const lamaTerkunciRes = await client.query(
+                `SELECT id, sku_barcode, name, stock_quantity, masa_pakai, periode, keterangan, vendor, updated_at
+                 FROM items WHERE id = $1 FOR UPDATE`,
+                [lama.id]
+            );
+            if (lamaTerkunciRes.rowCount === 0) continue;
+            const src = lamaTerkunciRes.rows[0];
+
+            // Pindahkan pencatatan import_rows agar unggahan ulang Excel tidak menggandakan stok
+            await client.query(
+                `INSERT INTO import_rows (sku_barcode, periode, jumlah, imported_at)
+                 SELECT $1, periode, jumlah, imported_at FROM import_rows WHERE sku_barcode = $2
+                 ON CONFLICT (sku_barcode, periode) DO NOTHING`,
+                [skuTujuan, src.sku_barcode]
+            );
+            await client.query(`DELETE FROM import_rows WHERE sku_barcode = $1`, [src.sku_barcode]);
+
+            // Selaraskan histori transaksi dengan SKU dan nama baku
+            await client.query(
+                `UPDATE transactions SET sku_barcode = $1, item_name = $2 WHERE sku_barcode = $3`,
+                [skuTujuan, namaTujuan, src.sku_barcode]
+            );
+
+            if (targetRes.rowCount === 0) {
+                await client.query(
+                    `UPDATE items SET sku_barcode = $1, name = $2 WHERE id = $3`,
+                    [skuTujuan, namaTujuan, src.id]
+                );
+            } else {
+                const dst = targetRes.rows[0];
+                const srcLebihBaru = new Date(src.updated_at).getTime() > new Date(dst.updated_at).getTime()
+                    || (new Date(src.updated_at).getTime() === new Date(dst.updated_at).getTime() && src.id > dst.id);
+                const terbaru = srcLebihBaru ? src : dst;
+                const lamaRow = srcLebihBaru ? dst : src;
+
+                const pilih = (a, b) => (a !== null && a !== undefined && String(a).trim() !== '' ? a : (b ?? ''));
+                await client.query(
+                    `UPDATE items SET
+                        name = $1,
+                        stock_quantity = $2,
+                        masa_pakai = $3,
+                        periode = $4,
+                        keterangan = $5,
+                        vendor = NULLIF($6, ''),
+                        updated_at = $7
+                     WHERE id = $8`,
+                    [
+                        namaTujuan,
+                        (dst.stock_quantity || 0) + (src.stock_quantity || 0),
+                        pilih(terbaru.masa_pakai, lamaRow.masa_pakai),
+                        pilih(terbaru.periode, lamaRow.periode),
+                        pilih(terbaru.keterangan, lamaRow.keterangan),
+                        pilih(terbaru.vendor, lamaRow.vendor),
+                        terbaru.updated_at,
+                        dst.id
+                    ]
+                );
+                await client.query(`DELETE FROM items WHERE id = $1`, [src.id]);
+            }
+            console.log(`🔄 Barang '${src.name}' (${src.sku_barcode}) digabungkan ke '${namaTujuan}' (${skuTujuan}).`);
+        }
+
+        await client.query('COMMIT');
+    } catch (err) {
+        await client.query('ROLLBACK');
+        console.error('Gagal menggabungkan sinonim barang:', err);
+    } finally {
+        client.release();
+    }
 }
 
 function teksBersih(nilai, maks) {
@@ -225,6 +367,7 @@ async function siapkanDatabase() {
             );
         `);
         
+        await gabungkanAliasDatabase();
         console.log("✅ Struktur Database di Internet sudah siap sepenuhnya!");
     } catch (err) { 
         console.error("Error Database:", err); 
@@ -336,21 +479,24 @@ app.post('/api/items/upload', upload.single('file'), async (req, res) => {
         const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
         const rows = xlsx.utils.sheet_to_json(firstSheet, { header: 1 });
         let cols = { miu: -1, uraian: -1, jumlah: -1, masa: -1, periode: -1, ket: -1, vendor: -1 };
+        let vendorAktif = '';
         const barisExcel = {}; // kunci: SKU|periode
 
         for (let i = 0; i < rows.length; i++) {
             const row = rows[i];
-            if (cols.miu === -1) {
-                for (let j = 0; j < row.length; j++) {
-                    const val = String(row[j] || '').trim().toUpperCase();
-                    if (val === 'MIU') cols.miu = j; if (val === 'URAIAN') cols.uraian = j;
-                    if (val === 'JUMLAH') cols.jumlah = j; if (val === 'MASA PAKAI') cols.masa = j;
-                    if (val === 'PERIODE') cols.periode = j; if (val === 'KET') cols.ket = j;
-                    if (val === 'VENDOR' || val === 'NAMA VENDOR') cols.vendor = j;
-                } continue; 
+            if (!Array.isArray(row)) continue;
+
+            // Deteksi baris header (header awal maupun pergantian blok vendor, mis. MIU -> HPI)
+            const header = deteksiHeader(row);
+            if (header) {
+                cols = header.cols;
+                vendorAktif = header.vendorHeader;
+                continue;
             }
-            if (cols.miu !== -1 && row[cols.miu] !== undefined && row[cols.uraian] !== undefined) {
-                if (String(row[cols.miu]).trim().toUpperCase() === 'MIU' || String(row[cols.miu]).trim().toUpperCase() === 'HPI') continue; 
+
+            if (cols.uraian !== -1 && row[cols.uraian] !== undefined && row[cols.uraian] !== null) {
+                const penanda = cols.miu !== -1 ? String(row[cols.miu] ?? '').trim().toUpperCase() : '';
+                if (cols.miu !== -1 && (penanda === '' || penanda === 'TOTAL')) continue;
                 const namaVal = namaBaku(String(row[cols.uraian]));
                 const sku = buatSku(namaVal);
                 if (!sku) continue;
@@ -359,7 +505,8 @@ app.post('/api/items/upload', upload.single('file'), async (req, res) => {
                 const masaVal = cols.masa !== -1 && row[cols.masa] !== undefined ? String(row[cols.masa]).trim() : '';
                 const periodeVal = cols.periode !== -1 && row[cols.periode] !== undefined ? String(row[cols.periode]).trim() : '';
                 const ketVal = cols.ket !== -1 && row[cols.ket] !== undefined ? String(row[cols.ket]).trim() : '';
-                const vendorVal = cols.vendor !== -1 && row[cols.vendor] !== undefined ? String(row[cols.vendor]).trim().slice(0, 255) : '';
+                const vendorKolom = cols.vendor !== -1 && row[cols.vendor] !== undefined ? String(row[cols.vendor]).trim().slice(0, 255) : '';
+                const vendorVal = vendorKolom || vendorAktif;
 
                 const kunci = `${sku}|${periodeVal}`;
                 if (barisExcel[kunci]) {
@@ -375,6 +522,12 @@ app.post('/api/items/upload', upload.single('file'), async (req, res) => {
         
         const daftarBaris = Object.values(barisExcel);
         if (daftarBaris.length === 0) return res.status(400).json({ error: 'Data tidak terbaca.' });
+
+        // Simpan vendor terakhir per barang dari berkas Excel (untuk melengkapi barang yang kolom vendornya masih kosong)
+        const vendorTerakhir = {};
+        daftarBaris.forEach(b => {
+            if (b.vendor !== '') vendorTerakhir[b.sku] = b.vendor;
+        });
         
         await client.query('BEGIN');
 
@@ -387,6 +540,19 @@ app.post('/api/items/upload', upload.single('file'), async (req, res) => {
         const dilewati = daftarBaris.length - barisBaru.length;
 
         if (barisBaru.length === 0) {
+            let vendorDiisi = 0;
+            for (const [sku, vendor] of Object.entries(vendorTerakhir)) {
+                const upd = await client.query(
+                    `UPDATE items SET vendor = $1, updated_at = CURRENT_TIMESTAMP WHERE sku_barcode = $2 AND COALESCE(NULLIF(TRIM(vendor), ''), '') = ''`,
+                    [vendor, sku]
+                );
+                vendorDiisi += upd.rowCount;
+            }
+            if (vendorDiisi > 0) {
+                await client.query('COMMIT');
+                io.emit('stok_berubah');
+                return res.status(200).json({ pesan: `Tidak ada baris baru. Vendor dilengkapi untuk ${vendorDiisi} barang.`, baru: 0, dilewati, vendor_diisi: vendorDiisi });
+            }
             await client.query('ROLLBACK');
             return res.status(200).json({ pesan: 'Tidak ada baris baru. Seluruh baris pada berkas sudah pernah diunggah.', baru: 0, dilewati });
         }
@@ -412,6 +578,13 @@ app.post('/api/items/upload', upload.single('file'), async (req, res) => {
                 updated_at = CURRENT_TIMESTAMP`,
             skuList.map(k => [k, tambah[k].name, tambah[k].stok, tambah[k].masa, tambah[k].periode, tambah[k].ket, tambah[k].vendor, 'Pcs']));
         await client.query(sqlQuery);
+
+        for (const [sku, vendor] of Object.entries(vendorTerakhir)) {
+            await client.query(
+                `UPDATE items SET vendor = $1 WHERE sku_barcode = $2 AND COALESCE(NULLIF(TRIM(vendor), ''), '') = ''`,
+                [vendor, sku]
+            );
+        }
         
         const historyValues = skuList.filter(k => tambah[k].stok > 0).map(k => [k, tambah[k].name, tambah[k].stok, 'Upload Excel', 'MASUK']);
         if (historyValues.length > 0) {
