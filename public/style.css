@@ -178,3 +178,31 @@ body {
     width: auto;
     object-fit: contain;
 }
+
+/* Kartu pilihan dashboard (Chemical / CS) */
+.choice-card {
+    transition: transform 0.2s ease, box-shadow 0.2s ease;
+    border: 1px solid #e2e8f0 !important;
+}
+.choice-card:hover {
+    transform: translateY(-4px);
+    box-shadow: 0 12px 28px rgba(0, 162, 233, 0.14);
+    border-color: var(--pln-blue) !important;
+}
+.choice-icon {
+    width: 72px;
+    height: 72px;
+    border-radius: 18px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 2rem;
+}
+.choice-icon-blue {
+    background-color: rgba(0, 162, 233, 0.12);
+    color: var(--pln-blue);
+}
+.choice-icon-yellow {
+    background-color: rgba(253, 186, 18, 0.16);
+    color: #c98a00;
+}

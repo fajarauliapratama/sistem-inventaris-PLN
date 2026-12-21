@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Pilih Dashboard - Sistem Inventaris PLN</title>
+    <link href="/vendor/bootstrap/css/bootstrap.min.css" rel="stylesheet">
+    <link rel="stylesheet" href="/vendor/bootstrap-icons/bootstrap-icons.css">
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+    <nav class="navbar navbar-expand-lg navbar-pln py-3 mb-5">
+        <div class="container-fluid px-4">
+            <a class="navbar-brand d-flex align-items-center gap-2" href="pilih.html">
+                <img src="Logo_PLN.png" alt="Logo PLN" class="navbar-logo">
+                Sistem Inventaris PLN
+            </a>
+            <div class="d-flex align-items-center gap-3">
+                <button type="button" id="btnLogout" class="btn btn-sm btn-outline-secondary" title="Keluar dari sistem">
+                    <i class="bi bi-box-arrow-right me-1"></i>Keluar
+                </button>
+            </div>
+        </div>
+    </nav>
+
+    <div class="container py-4">
+        <div class="text-center mb-5">
+            <h2 class="fw-bold text-dark mb-2">Pilih Dashboard Inventaris</h2>
+            <p class="text-muted mb-0">Silakan pilih gudang yang ingin dikelola.</p>
+        </div>
+
+        <div class="row g-4 justify-content-center" style="max-width: 820px; margin: 0 auto;">
+            <div class="col-md-6">
+                <a href="index.html?kategori=chemical" class="text-decoration-none d-block h-100">
+                    <div class="card h-100 choice-card border-0">
+                        <div class="card-body p-4 p-lg-5 text-center d-flex flex-column align-items-center">
+                            <div class="choice-icon choice-icon-blue mb-4">
+                                <i class="bi bi-droplet-half"></i>
+                            </div>
+                            <h4 class="fw-bold text-dark mb-2">Chemical</h4>
+                            <p class="text-muted small mb-4">Kelola stok, upload Excel/PDF, cetak QR, dan histori transaksi barang chemical.</p>
+                            <span class="btn btn-pln px-4 mt-auto">
+                                Masuk ke Chemical <i class="bi bi-arrow-right ms-1"></i>
+                            </span>
+                        </div>
+                    </div>
+                </a>
+            </div>
+
+            <div class="col-md-6">
+                <a href="index.html?kategori=cs" class="text-decoration-none d-block h-100">
+                    <div class="card h-100 choice-card border-0">
+                        <div class="card-body p-4 p-lg-5 text-center d-flex flex-column align-items-center">
+                            <div class="choice-icon choice-icon-yellow mb-4">
+                                <i class="bi bi-stars"></i>
+                            </div>
+                            <h4 class="fw-bold text-dark mb-2">CS (Cleaning Service)</h4>
+                            <p class="text-muted small mb-4">Kelola stok, upload Excel/PDF, cetak QR, dan histori transaksi barang CS.</p>
+                            <span class="btn btn-pln px-4 mt-auto">
+                                Masuk ke CS <i class="bi bi-arrow-right ms-1"></i>
+                            </span>
+                        </div>
+                    </div>
+                </a>
+            </div>
+        </div>
+
+        <div class="text-center mt-5">
+            <a href="scanner.html" class="btn btn-outline-pln">
+                <i class="bi bi-upc-scan me-2"></i>Buka Scanner Mobile Barang Keluar
+            </a>
+        </div>
+    </div>
+
+    <script src="/vendor/bootstrap/js/bootstrap.bundle.min.js"></script>
+    <script>
+        document.getElementById('btnLogout').addEventListener('click', async () => {
+            try { await fetch('/api/logout', { method: 'POST' }); } catch (e) { /* tetap lanjut ke halaman login */ }
+            window.location.href = '/login.html';
+        });
+    </script>
+</body>
+</html>

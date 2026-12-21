@@ -37,7 +37,7 @@
     <div class="mobile-header">
         <div class="spacer-40"></div>
         
-        <div class="text-center flex-grow-1 fw-bold">
+        <div class="text-center flex-grow-1 fw-bold" id="headerScanner">
             <i class="bi bi-upc-scan me-2 text-warning fs-5"></i>Scan Barang Keluar
         </div>
         
@@ -79,11 +79,22 @@
     <script>
         const API_URL = '/api';
         let html5QrCode = null;
+        let kategoriAktif = 'chemical';
+
+        function perbaruiLabelHeader() {
+            const label = kategoriAktif === 'cs' ? 'Scan Barang Keluar (CS)' : 'Scan Barang Keluar (Chemical)';
+            document.getElementById('headerScanner').innerHTML = `<i class="bi bi-upc-scan me-2 text-warning fs-5"></i>${label}`;
+        }
 
         document.addEventListener("DOMContentLoaded", () => {
-            // Cek apakah ada parameter SKU dari URL (hasil scan kamera bawaan HP)
+            // Cek apakah ada parameter SKU / kategori dari URL (hasil scan kamera bawaan HP)
             const urlParams = new URLSearchParams(window.location.search);
             const skuParam = urlParams.get('sku');
+            const katParam = (urlParams.get('kategori') || '').toLowerCase();
+            if (katParam === 'cs' || (skuParam && skuParam.toUpperCase().startsWith('CS-'))) {
+                kategoriAktif = 'cs';
+            }
+            perbaruiLabelHeader();
 
             if (skuParam) {
                 // Langsung tampilkan form pengeluaran barang tanpa menyalakan kamera
@@ -122,11 +133,15 @@
                 if (decodedText.startsWith('http://') || decodedText.startsWith('https://')) {
                     const parsedUrl = new URL(decodedText);
                     const urlSku = parsedUrl.searchParams.get('sku');
+                    const urlKat = (parsedUrl.searchParams.get('kategori') || '').toLowerCase();
                     if (urlSku) sku = urlSku;
+                    if (urlKat === 'cs' || urlKat === 'chemical') kategoriAktif = urlKat;
                 }
             } catch (e) {
                 sku = decodedText;
             }
+            if (String(sku).toUpperCase().startsWith('CS-')) kategoriAktif = 'cs';
+            perbaruiLabelHeader();
 
             if (html5QrCode && html5QrCode.isScanning) {
                 html5QrCode.stop().then(() => {
@@ -162,6 +177,7 @@
             e.preventDefault();
             
             const payload = {
+                kategori: kategoriAktif,
                 sku_barcode: document.getElementById('scannedSku').innerText,
                 quantity_taken: parseInt(document.getElementById('qty').value),
                 reference_number: document.getElementById('refNumber').value

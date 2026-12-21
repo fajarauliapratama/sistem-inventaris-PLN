@@ -12,7 +12,7 @@
 
     <nav class="navbar navbar-expand-lg navbar-pln py-3 mb-4">
         <div class="container-fluid px-4">
-            <a class="navbar-brand d-flex align-items-center gap-2" href="index.html">
+            <a class="navbar-brand d-flex align-items-center gap-2" href="pilih.html">
                 <img src="Logo_PLN.png" alt="Logo PLN" class="navbar-logo">
                 Sistem Inventaris PLN
             </a>
@@ -23,8 +23,10 @@
 
             <div class="collapse navbar-collapse" id="navbarNav">
                 <ul class="navbar-nav me-auto mb-2 mb-lg-0 ms-lg-4">
-                    <li class="nav-item"><a class="nav-link active fw-bold text-primary" href="index.html">Dashboard Admin</a></li>
-                    <li class="nav-item"><a class="nav-link" href="scanner.html"><i class="bi bi-upc-scan me-1"></i> Scanner Mobile</a></li>
+                    <li class="nav-item"><a class="nav-link" href="pilih.html"><i class="bi bi-grid me-1"></i>Pilih Gudang</a></li>
+                    <li class="nav-item"><a class="nav-link" id="navChemical" href="index.html?kategori=chemical">Chemical</a></li>
+                    <li class="nav-item"><a class="nav-link" id="navCs" href="index.html?kategori=cs">CS</a></li>
+                    <li class="nav-item"><a class="nav-link" id="navScanner" href="scanner.html"><i class="bi bi-upc-scan me-1"></i> Scanner Mobile</a></li>
                 </ul>
                 <div class="d-flex align-items-center gap-3 mt-3 mt-lg-0">
                     <span class="text-success small d-none d-md-block fw-bold"><i class="bi bi-broadcast me-1"></i> Real-time Active</span>
@@ -38,11 +40,12 @@
         <div class="row">
             <div class="col-lg-4 mb-4">
                 <div class="card h-100">
-                    <div class="card-header-custom"><div class="icon-circle"><i class="bi bi-file-earmark-excel"></i></div>Upload Massal Excel</div>
+                    <div class="card-header-custom"><div class="icon-circle"><i class="bi bi-file-earmark-arrow-up"></i></div>Upload Massal Excel / PDF</div>
                     <div class="card-body">
                         <form id="uploadForm">
-                            <label for="excelFile" class="visually-hidden">Pilih File Excel</label>
-                            <input type="file" id="excelFile" class="form-control mb-3" accept=".xlsx, .xls" required title="Pilih File Excel untuk diupload" aria-label="Upload File Excel">
+                            <label for="excelFile" class="visually-hidden">Pilih File Excel atau PDF</label>
+                            <input type="file" id="excelFile" class="form-control mb-2" accept=".xlsx, .xls, .pdf" required title="Pilih File Excel (.xlsx/.xls) atau PDF (.pdf) untuk diupload" aria-label="Upload File Excel atau PDF">
+                            <div class="form-text mb-3">Mendukung format <code>.xlsx</code>, <code>.xls</code>, dan <code>.pdf</code> (PDF teks, bukan scan gambar).</div>
                             <button type="submit" class="btn btn-pln w-100"><i class="bi bi-cloud-arrow-up me-2"></i>Upload & Proses</button>
                         </form>
                     </div>
@@ -51,7 +54,7 @@
 
             <div class="col-lg-8 mb-4">
                 <div class="card h-100">
-                    <div class="card-header-custom"><div class="icon-circle"><i class="bi bi-box-seam"></i></div>Input Manual Chemical</div>
+                    <div class="card-header-custom"><div class="icon-circle"><i class="bi bi-box-seam"></i></div><span id="judulInputManual">Input Manual Chemical</span></div>
                     <div class="card-body">
                         <form id="manualForm" class="row g-3">
                             <div class="col-md-2">
@@ -91,7 +94,7 @@
         <div class="row">
             <div class="col-12">
                 <div class="card">
-                    <div class="card-header-custom">Daftar Monitoring Chemical Terkini</div>
+                    <div class="card-header-custom" id="judulTabelStok">Daftar Monitoring Chemical Terkini</div>
                     <div class="card-body p-0">
                         <div class="table-responsive">
                             <table class="table table-custom table-hover align-middle mb-0">

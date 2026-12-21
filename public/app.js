@@ -1,5 +1,17 @@
 const API_URL = '/api';
 
+// Menentukan kategori gudang aktif dari parameter URL (?kategori=cs atau default chemical)
+const KATEGORI_AKTIF = (new URLSearchParams(window.location.search).get('kategori') || 'chemical').toLowerCase() === 'cs' ? 'cs' : 'chemical';
+const LABEL_KATEGORI = KATEGORI_AKTIF === 'cs' ? 'CS' : 'Chemical';
+
+document.title = `Sistem Inventaris PLN - ${LABEL_KATEGORI}`;
+document.getElementById('judulInputManual').textContent = `Input Manual ${LABEL_KATEGORI}`;
+document.getElementById('judulTabelStok').textContent = `Daftar Monitoring ${LABEL_KATEGORI} Terkini`;
+const navAktif = document.getElementById(KATEGORI_AKTIF === 'cs' ? 'navCs' : 'navChemical');
+if (navAktif) navAktif.classList.add('active', 'fw-bold', 'text-primary');
+const navScanner = document.getElementById('navScanner');
+if (navScanner) navScanner.href = `scanner.html?kategori=${encodeURIComponent(KATEGORI_AKTIF)}`;
+
 // TAHAP 3: semua teks dari basis data dibersihkan sebelum dimasukkan ke HTML
 function escapeHtml(nilai) {
     return String(nilai === undefined || nilai === null ? '' : nilai)
@@ -20,13 +32,13 @@ async function apiFetch(url, opsi) {
 // 1. MUAT DATA TABEL STOK
 async function loadItems() {
     try {
-        const response = await apiFetch(`${API_URL}/items`);
+        const response = await apiFetch(`${API_URL}/items?kategori=${encodeURIComponent(KATEGORI_AKTIF)}`);
         const result = await response.json();
         const tbody = document.getElementById('tableBody');
         tbody.innerHTML = ''; 
 
         if (result.data.length === 0) {
-            tbody.innerHTML = '<tr><td colspan="7" class="text-center">Belum ada data barang. Silakan upload Excel atau input manual.</td></tr>';
+            tbody.innerHTML = `<tr><td colspan="7" class="text-center text-muted py-4">Belum ada data barang ${escapeHtml(LABEL_KATEGORI)}. Silakan upload Excel/PDF atau input manual.</td></tr>`;
             return;
         }
 
@@ -79,7 +91,7 @@ document.getElementById('btnRiwayatBerikutnya').addEventListener('click', () => 
 
 async function loadHistory() {
     try {
-        const response = await apiFetch(`${API_URL}/transactions?halaman=${riwayatHalaman}&per_halaman=20`);
+        const response = await apiFetch(`${API_URL}/transactions?kategori=${encodeURIComponent(KATEGORI_AKTIF)}&halaman=${riwayatHalaman}&per_halaman=20`);
         const result = await response.json();
         if (riwayatHalaman > result.total_halaman) { riwayatHalaman = result.total_halaman; return loadHistory(); }
         aturKontrolRiwayat(result);
@@ -117,7 +129,7 @@ async function loadHistory() {
     }
 }
 
-// 3. SUBMIT FORM EXCEL
+// 3. SUBMIT FORM EXCEL / PDF
 document.getElementById('uploadForm').addEventListener('submit', async (event) => {
     event.preventDefault(); 
     const fileInput = document.getElementById('excelFile');
@@ -129,11 +141,11 @@ document.getElementById('uploadForm').addEventListener('submit', async (event) =
     submitBtn.disabled = true;
 
     try {
-        const response = await apiFetch(`${API_URL}/items/upload`, { method: 'POST', body: formData });
+        const response = await apiFetch(`${API_URL}/items/upload?kategori=${encodeURIComponent(KATEGORI_AKTIF)}`, { method: 'POST', body: formData });
         const result = await response.json();
         
         if (response.ok) {
-            alert(`✅ ${result.pesan || 'Sukses Upload Excel!'}`);
+            alert(`✅ ${result.pesan || 'Sukses Upload File!'}`);
             fileInput.value = ''; 
         } else { alert(`❌ Gagal: ${result.error}`); }
     } catch (error) { alert('Terjadi kesalahan jaringan.'); } 
@@ -148,6 +160,7 @@ document.getElementById('manualForm').addEventListener('submit', async (event) =
     event.preventDefault(); 
     
     const payload = {
+        kategori: KATEGORI_AKTIF,
         vendor: document.getElementById('vendor').value,
         uraian: document.getElementById('uraian').value,
         jumlah: parseInt(document.getElementById('jumlah').value),
@@ -185,7 +198,7 @@ async function hapusBarang(sku) {
     
     if (konfirmasi) {
         try {
-            const response = await apiFetch(`${API_URL}/items/${encodeURIComponent(sku)}`, { method: 'DELETE' });
+            const response = await apiFetch(`${API_URL}/items/${encodeURIComponent(sku)}?kategori=${encodeURIComponent(KATEGORI_AKTIF)}`, { method: 'DELETE' });
             const result = await response.json();
             if (!response.ok) alert(`❌ Gagal: ${result.error}`);
         } catch (error) { alert('Terjadi kesalahan jaringan atau server mati.'); }
@@ -197,7 +210,7 @@ function cetakQR(sku, namaBarang) {
     // Alamat tautan di dalam QR ditentukan server (BASE_URL pada .env); di sini hanya untuk memuat gambar
     const baseUrl = window.location.origin; 
     // Gambar QR dibuat oleh server sendiri (tidak butuh internet)
-    const qrUrl = `${baseUrl}/api/qr?sku=${encodeURIComponent(sku)}`;
+    const qrUrl = `${baseUrl}/api/qr?sku=${encodeURIComponent(sku)}&kategori=${encodeURIComponent(KATEGORI_AKTIF)}`;
     const printWindow = window.open('', '_blank', 'width=400,height=500');
     if (!printWindow) { alert('Jendela cetak diblokir peramban. Izinkan pop-up untuk situs ini.'); return; }
 
@@ -256,7 +269,8 @@ loadHistory();
 
 // Update Real-time
 const socket = io();
-socket.on('stok_berubah', () => { 
+socket.on('stok_berubah', (info) => { 
+    if (info && info.kategori && info.kategori !== KATEGORI_AKTIF) return;
     loadItems(); 
     loadHistory(); 
 });
